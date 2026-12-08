@@ -56,16 +56,16 @@ jobs:
           path: |
             C:\vcpkg\installed
             ${{ github.workspace }}\vcpkg-bincache
-          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}-wallet
+          key: vcpkg-${{ runner.os }}-static-${{ hashFiles('vcpkg.json') }}-wallet
 
       - name: Create vcpkg binary cache dir
         run: mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
 
-      - name: Configure (no GUI, no ZMQ, no unit tests)
+      - name: Configure (static, no GUI, no ZMQ, no unit tests)
         run: |
-          cmake -B build --preset=windows \
-            -DVCPKG_TARGET_TRIPLET=x64-windows-release \
-            -DVCPKG_HOST_TRIPLET=x64-windows-release \
+          cmake -B build --preset=windows-static \
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static \
+            -DVCPKG_HOST_TRIPLET=x64-windows-static \
             -DVCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON \
             -DVCPKG_MANIFEST_FEATURES=wallet \
             -DBUILD_GUI=OFF \
@@ -80,6 +80,14 @@ jobs:
 
       - name: Build
         run: cmake --build build --config Release -j "$NUMBER_OF_PROCESSORS"
+
+      - name: Smoke test executables
+        run: |
+          build/bin/Release/bitcoind.exe --version
+          build/bin/Release/bitcoin-cli.exe --version
+          build/bin/Release/bitcoin-util.exe --version
+          build/bin/Release/bitcoin-tx.exe --version
+          build/bin/Release/bitcoin-wallet.exe --version
 
       - name: Install Python test dependency
         run: py -3 -m pip install pyzmq
