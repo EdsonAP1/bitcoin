@@ -92,7 +92,12 @@ jobs:
           cmd //c "dumpbin /dependents build\\bin\\Release\\bitcoind.exe" || true
           echo "=== extracted manifest ==="
           mt.exe -nologo -inputresource:build/bin/Release/bitcoind.exe -out:bitcoind.manifest || true
+          od -An -tx1 -N8 bitcoind.manifest || true
           cat bitcoind.manifest || true
+          echo "=== manifest resource #1/#2 ==="
+          mt.exe -nologo -inputresource:build/bin/Release/bitcoind.exe;\\#1 -out:m1.manifest || true
+          mt.exe -nologo -inputresource:build/bin/Release/bitcoind.exe;\\#2 -out:m2.manifest || true
+          ls -l m1.manifest m2.manifest 2>/dev/null || true
 
           echo "=== isolated tiny exe with same manifest ==="
           printf '#include <stdio.h>\nint main(void){printf("TINY_OK\\n");return 0;}\n' > tiny.c
@@ -105,7 +110,8 @@ jobs:
           echo "bitcoind rc=$?"
 
           echo "=== SideBySide event log ==="
-          powershell -NoProfile -Command "Get-WinEvent -LogName Application -Source SideBySide -MaxEvents 8 | Format-List TimeCreated,Message" || true
+          powershell -NoProfile -Command "Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='SideBySide'} -MaxEvents 8 | Format-List TimeCreated,Id,Message" || true
+          powershell -NoProfile -Command "Get-EventLog -LogName Application -Source SideBySide -Newest 8 | Format-List TimeGenerated,EventID,Message" || true
           set -e
 
           py -3 - <<'PY'
