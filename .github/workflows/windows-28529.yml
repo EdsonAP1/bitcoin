@@ -51,11 +51,13 @@ jobs:
           test -f "$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" && echo "vcpkg found at $VCPKG_ROOT"
 
       - name: Restore vcpkg cache
-        uses: actions/cache@v4
+        id: vcpkg-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
-            C:\vcpkg\installed
+            ${{ github.workspace }}\build\vcpkg_installed
             ${{ github.workspace }}\vcpkg-bincache
+            C:\Users\runneradmin\AppData\Local\vcpkg\downloads
           key: vcpkg-${{ runner.os }}-static-${{ hashFiles('vcpkg.json') }}-wallet
 
       - name: Create vcpkg binary cache dir
@@ -83,11 +85,19 @@ jobs:
 
       - name: Smoke test executables
         run: |
-          build/bin/Release/bitcoind.exe --version
-          build/bin/Release/bitcoin-cli.exe --version
-          build/bin/Release/bitcoin-util.exe --version
-          build/bin/Release/bitcoin-tx.exe --version
-          build/bin/Release/bitcoin-wallet.exe --version
+          ls -l build/bin/Release/*.exe
+          mt.exe -nologo -inputresource:build/bin/Release/bitcoind.exe -out:bitcoind.manifest || true
+          cat bitcoind.manifest || true
+          py -3 - <<'PY'
+          import subprocess
+          for exe in ["bitcoind", "bitcoin-cli", "bitcoin-util", "bitcoin-tx", "bitcoin-wallet"]:
+              path = f"build/bin/Release/{exe}.exe"
+              print(f"=== {path} --version ===", flush=True)
+              result = subprocess.run([path, "--version"], capture_output=True, text=True)
+              print(result.stdout[:200], result.stderr[:500])
+              if result.returncode != 0:
+                  raise SystemExit(f"{path} failed with {result.returncode}")
+          PY
 
       - name: Install Python test dependency
         run: py -3 -m pip install pyzmq
@@ -140,4 +150,15 @@ jobs:
           path: |
             after.log
             before.log
+            bitcoind.manifest
           if-no-files-found: ignore
+
+      - name: Save vcpkg cache
+        if: always() && steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ github.workspace }}\build\vcpkg_installed
+            ${{ github.workspace }}\vcpkg-bincache
+            C:\Users\runneradmin\AppData\Local\vcpkg\downloads
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
