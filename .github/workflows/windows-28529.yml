@@ -85,9 +85,29 @@ jobs:
 
       - name: Smoke test executables
         run: |
-          ls -l build/bin/Release/*.exe
+          set +e
+          echo "=== bin dir ==="
+          ls -la build/bin/Release | head -80
+          echo "=== dumpbin dependents (bitcoind) ==="
+          cmd //c "dumpbin /dependents build\\bin\\Release\\bitcoind.exe" || true
+          echo "=== extracted manifest ==="
           mt.exe -nologo -inputresource:build/bin/Release/bitcoind.exe -out:bitcoind.manifest || true
           cat bitcoind.manifest || true
+
+          echo "=== isolated tiny exe with same manifest ==="
+          printf '#include <stdio.h>\nint main(void){printf("TINY_OK\\n");return 0;}\n' > tiny.c
+          printf '1 24 "bitcoind.manifest"\n' > tiny.rc
+          rc /nologo /fo tiny.res tiny.rc && cl /nologo /MT tiny.c tiny.res /Fe:tiny.exe && ./tiny.exe
+          echo "tiny rc=$?"
+
+          echo "=== direct bitcoind start (triggers SideBySide event) ==="
+          cmd //c "build\\bin\\Release\\bitcoind.exe --version"
+          echo "bitcoind rc=$?"
+
+          echo "=== SideBySide event log ==="
+          powershell -NoProfile -Command "Get-WinEvent -LogName Application -Source SideBySide -MaxEvents 8 | Format-List TimeCreated,Message" || true
+          set -e
+
           py -3 - <<'PY'
           import subprocess
           for exe in ["bitcoind", "bitcoin-cli", "bitcoin-util", "bitcoin-tx", "bitcoin-wallet"]:
