@@ -83,6 +83,37 @@ jobs:
       - name: Build
         run: cmake --build build --config Release -j "$NUMBER_OF_PROCESSORS"
 
+      - name: Normalize Windows manifests (CI workaround)
+        run: |
+          # The VS2022 linker merges the project manifest with its own and emits
+          # a requestedExecutionLevel whose "level" attribute is namespace-
+          # qualified. Windows 10 tolerates this, Windows Server 2022 (the GHA
+          # runner) rejects it with WinError 14001. Re-embed a clean manifest so
+          # the functional tests can start the binaries. This is a CI-only
+          # workaround and does not change the source patch under test.
+          cat > clean.manifest <<'EOF'
+          <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+          <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
+            <assemblyIdentity type="win32" name="org.bitcoincore.bitcoind" version="32.99.0.0" />
+            <asmv3:application>
+              <asmv3:windowsSettings xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">
+                <activeCodePage>UTF-8</activeCodePage>
+              </asmv3:windowsSettings>
+            </asmv3:application>
+            <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+              <security>
+                <requestedPrivileges>
+                  <requestedExecutionLevel level="asInvoker" uiAccess="false" />
+                </requestedPrivileges>
+              </security>
+            </trustInfo>
+          </assembly>
+          EOF
+          for exe in build/bin/Release/*.exe; do
+            winpath=$(cygpath -w "$exe")
+            mt.exe -nologo -manifest clean.manifest "-outputresource:${winpath};#1"
+          done
+
       - name: Smoke test executables
         run: |
           set +e
@@ -145,6 +176,8 @@ jobs:
         run: |
           git show d5e98500f50d1e80c0052dfa5c7b3920447fbf4d:src/common/system.cpp > src/common/system.cpp
           cmake --build build --config Release --target bitcoind -j "$NUMBER_OF_PROCESSORS"
+          winpath=$(cygpath -w build/bin/Release/bitcoind.exe)
+          mt.exe -nologo -manifest clean.manifest "-outputresource:${winpath};#1"
           set +e
           py -3 build/test/functional/test_runner.py \
             feature_startupnotify.py \
