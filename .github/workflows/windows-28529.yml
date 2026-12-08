@@ -1,0 +1,135 @@
+# TEMPORARY CI workflow for validating issue #28529 on a personal fork.
+# This file is intentionally NOT part of the patch proposed upstream.
+
+name: Windows validation (28529)
+
+on:
+  push:
+    branches:
+      - 'ci/windows-28529'
+  workflow_dispatch:
+
+concurrency:
+  group: windows-28529-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows-validation:
+    name: Windows native build + targeted functional tests
+    runs-on: windows-2022
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: 1
+      VCPKG_ROOT: C:\vcpkg
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-bincache
+      BITCOIN_BIN: ${{ github.workspace }}\build\bin\Release\bitcoin.exe
+      BITCOIND: ${{ github.workspace }}\build\bin\Release\bitcoind.exe
+      BITCOINCLI: ${{ github.workspace }}\build\bin\Release\bitcoin-cli.exe
+      BITCOINUTIL: ${{ github.workspace }}\build\bin\Release\bitcoin-util.exe
+      BITCOINTX: ${{ github.workspace }}\build\bin\Release\bitcoin-tx.exe
+      BITCOINWALLET: ${{ github.workspace }}\build\bin\Release\bitcoin-wallet.exe
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 10
+
+      - name: Import Visual Studio environment
+        run: py -3 .github/ci-windows.py "standard" github_import_vs_env
+
+      - name: Verify toolchain and vcpkg
+        run: |
+          cmake --version
+          py -3 --version
+          test -f "$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" && echo "vcpkg found at $VCPKG_ROOT"
+
+      - name: Restore vcpkg cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\vcpkg\installed
+            ${{ github.workspace }}\vcpkg-bincache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}-wallet
+
+      - name: Create vcpkg binary cache dir
+        run: mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+
+      - name: Configure (no GUI, no ZMQ, no unit tests)
+        run: |
+          cmake -B build --preset=windows \
+            -DVCPKG_TARGET_TRIPLET=x64-windows-release \
+            -DVCPKG_HOST_TRIPLET=x64-windows-release \
+            -DVCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON \
+            -DVCPKG_MANIFEST_FEATURES=wallet \
+            -DBUILD_GUI=OFF \
+            -DWITH_ZMQ=OFF \
+            -DBUILD_BENCH=OFF \
+            -DBUILD_TESTS=OFF \
+            -DBUILD_TX=ON \
+            -DBUILD_UTIL=ON \
+            -DBUILD_WALLET_TOOL=ON \
+            -DBUILD_KERNEL_LIB=OFF \
+            -DBUILD_UTIL_CHAINSTATE=OFF
+
+      - name: Build
+        run: cmake --build build --config Release -j "$NUMBER_OF_PROCESSORS"
+
+      - name: Install Python test dependency
+        run: py -3 -m pip install pyzmq
+
+      - name: Run targeted functional tests (with fix)
+        run: |
+          set -o pipefail
+          py -3 build/test/functional/test_runner.py \
+            feature_startupnotify.py \
+            feature_versionbits_warning.py \
+            feature_notifications.py \
+            --jobs 3 \
+            --quiet \
+            --timeout-factor=4 \
+            --tmpdirprefix="$RUNNER_TEMP/_ _" \
+            2>&1 | tee after.log
+
+      - name: Reproduce bug without the fix (expected failure)
+        run: |
+          git show d5e98500f50d1e80c0052dfa5c7b3920447fbf4d:src/common/system.cpp > src/common/system.cpp
+          cmake --build build --config Release --target bitcoind -j "$NUMBER_OF_PROCESSORS"
+          set +e
+          py -3 build/test/functional/test_runner.py \
+            feature_startupnotify.py \
+            --jobs 1 \
+            --quiet \
+            --timeout-factor=4 \
+            --tmpdirprefix="$RUNNER_TEMP/_ _" \
+            > before.log 2>&1
+          rc=$?
+          set -e
+          cat before.log
+          if [ "$rc" -eq 0 ]; then
+            echo "::error::Unpatched build passed; the regression test did not reproduce the bug"
+            exit 1
+          fi
+          if grep -q "WinError 32" before.log; then
+            echo "RESULT: bug reproduced on unpatched build (WinError 32)"
+          else
+            echo "::error::Unpatched build failed but WinError 32 was not found in the log"
+            exit 1
+          fi
+          git checkout HEAD -- src/common/system.cpp
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-28529-logs
+          path: |
+            after.log
+            before.log
+          if-no-files-found: ignore
