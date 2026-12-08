@@ -1,0 +1,78 @@
+name: Manifest probe (Windows Server 2022)
+
+on:
+  push:
+    branches:
+      - 'ci/manifest-probe'
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Import Visual Studio environment
+        run: py -3 .github/ci-windows.py "standard" github_import_vs_env
+
+      - name: Build tiny exes with and without activeCodePage
+        run: |
+          set +e
+          printf '#include <stdio.h>\nint main(void){printf("TINY_OK\\n");return 0;}\n' > tiny.c
+
+          cat > with_cp.manifest <<'EOF'
+          <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+          <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
+            <assemblyIdentity type="win32" name="org.bitcoincore.bitcoind" version="32.99.0.0" />
+            <asmv3:application>
+              <asmv3:windowsSettings xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">
+                <activeCodePage>UTF-8</activeCodePage>
+              </asmv3:windowsSettings>
+            </asmv3:application>
+            <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+              <security>
+                <requestedPrivileges>
+                  <requestedExecutionLevel level="asInvoker" uiAccess="false"></requestedExecutionLevel>
+                </requestedPrivileges>
+              </security>
+            </trustInfo>
+          </assembly>
+          EOF
+
+          cat > without_cp.manifest <<'EOF'
+          <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+          <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
+            <assemblyIdentity type="win32" name="org.bitcoincore.bitcoind" version="32.99.0.0" />
+            <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+              <security>
+                <requestedPrivileges>
+                  <requestedExecutionLevel level="asInvoker" uiAccess="false"></requestedExecutionLevel>
+                </requestedPrivileges>
+              </security>
+            </trustInfo>
+          </assembly>
+          EOF
+
+          printf '1 24 "with_cp.manifest"\n' > with_cp.rc
+          printf '1 24 "without_cp.manifest"\n' > without_cp.rc
+
+          cmd //c "rc /nologo /fo with_cp.res with_cp.rc"
+          echo "rc with_cp=$?"
+          cmd //c "cl /nologo /MT tiny.c with_cp.res /Fe:tiny_with_cp.exe"
+          echo "cl with_cp=$?"
+          cmd //c "tiny_with_cp.exe"
+          echo "run with_cp=$?"
+
+          cmd //c "rc /nologo /fo without_cp.res without_cp.rc"
+          echo "rc without_cp=$?"
+          cmd //c "cl /nologo /MT tiny.c without_cp.res /Fe:tiny_without_cp.exe"
+          echo "cl without_cp=$?"
+          cmd //c "tiny_without_cp.exe"
+          echo "run without_cp=$?"
+
+          echo "=== SideBySide events ==="
+          powershell -NoProfile -Command "Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='SideBySide'} -MaxEvents 10 | Format-List TimeCreated,Id,Message"
+          set -e
