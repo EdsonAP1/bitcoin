@@ -31,6 +31,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 using util::ReplaceAll;
 
@@ -51,11 +52,6 @@ int RunCommandWindows(const std::string& strCommand)
     // Convert the UTF-8 command to UTF-16 with the same helper used for paths.
     const std::wstring command{fs::PathFromString(strCommand).wstring()};
 
-    // Run the command through the same interpreter the C runtime's system()
-    // uses, but create the child with bInheritHandles=FALSE. With the default
-    // (TRUE) the child inherits every inheritable handle held by bitcoind,
-    // including the debug.log file handle, and Windows refuses to delete those
-    // files until the child exits. See issue #28529.
     wchar_t comspec[MAX_PATH];
     const DWORD comspec_len{GetEnvironmentVariableW(L"ComSpec", comspec, MAX_PATH)};
     const std::wstring interpreter{comspec_len > 0 && comspec_len < MAX_PATH
@@ -64,15 +60,52 @@ int RunCommandWindows(const std::string& strCommand)
 
     std::wstring cmdline{L"\"" + interpreter + L"\" /c " + command};
 
-    STARTUPINFOW startup_info{};
-    startup_info.cb = sizeof(startup_info);
-    PROCESS_INFORMATION process_info{};
+    // A notification child may outlive the node, so it must not hold any of the
+    // node's handles. The default system() behaviour inherits every inheritable
+    // handle (including debug.log), and even CreateProcessW with
+    // bInheritHandles=FALSE still passes the standard handles, which may be
+    // pipes or temporary files owned by a parent process. Instead, give the
+    // child valid stdio handles that point at the null device and restrict
+    // inheritance to exactly those handles via PROC_THREAD_ATTRIBUTE_HANDLE_LIST.
+    // See issue #28529.
+    SECURITY_ATTRIBUTES security_attributes{};
+    security_attributes.nLength = sizeof(security_attributes);
+    security_attributes.bInheritHandle = TRUE;
+    HANDLE nul_handle{CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                  &security_attributes, OPEN_EXISTING, /*dwFlagsAndAttributes=*/0, /*hTemplateFile=*/nullptr)};
+    if (nul_handle == INVALID_HANDLE_VALUE) return -1;
 
-    if (!CreateProcessW(/*lpApplicationName=*/nullptr, cmdline.data(), nullptr, nullptr, /*bInheritHandles=*/FALSE,
-                        /*dwCreationFlags=*/0, /*lpEnvironment=*/nullptr, /*lpCurrentDirectory=*/nullptr,
-                        &startup_info, &process_info)) {
+    STARTUPINFOEXW startup_info{};
+    startup_info.StartupInfo.cb = sizeof(startup_info);
+    startup_info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup_info.StartupInfo.hStdInput = nul_handle;
+    startup_info.StartupInfo.hStdOutput = nul_handle;
+    startup_info.StartupInfo.hStdError = nul_handle;
+
+    SIZE_T attribute_size{0};
+    InitializeProcThreadAttributeList(/*lpAttributeList=*/nullptr, /*dwAttributeCount=*/1, /*dwFlags=*/0, &attribute_size);
+    std::vector<BYTE> attribute_buffer(attribute_size);
+    auto* attribute_list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attribute_buffer.data());
+    if (!InitializeProcThreadAttributeList(attribute_list, /*dwAttributeCount=*/1, /*dwFlags=*/0, &attribute_size)) {
+        CloseHandle(nul_handle);
         return -1;
     }
+    HANDLE inherited_handles[]{nul_handle};
+    if (!UpdateProcThreadAttribute(attribute_list, /*dwFlags=*/0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                   inherited_handles, sizeof(inherited_handles), /*lpPreviousValue=*/nullptr, /*lpReturnSize=*/nullptr)) {
+        DeleteProcThreadAttributeList(attribute_list);
+        CloseHandle(nul_handle);
+        return -1;
+    }
+
+    PROCESS_INFORMATION process_info{};
+    const BOOL created{CreateProcessW(/*lpApplicationName=*/nullptr, cmdline.data(), nullptr, nullptr, /*bInheritHandles=*/TRUE,
+                                      EXTENDED_STARTUPINFO_PRESENT, /*lpEnvironment=*/nullptr, /*lpCurrentDirectory=*/nullptr,
+                                      &startup_info.StartupInfo, &process_info)};
+    DeleteProcThreadAttributeList(attribute_list);
+    CloseHandle(nul_handle);
+    if (!created) return -1;
+
     CloseHandle(process_info.hThread);
     WaitForSingleObject(process_info.hProcess, INFINITE);
     DWORD exit_code{0};
