@@ -66,6 +66,14 @@ jobs:
           cmd //c "tiny_with_cp.exe"
           echo "run with_cp=$?"
 
+          printf '\xEF\xBB\xBF' > with_cp_bom.manifest
+          cat with_cp.manifest >> with_cp_bom.manifest
+          printf '1 24 "with_cp_bom.manifest"\n' > with_cp_bom.rc
+          cmd //c "rc /nologo /fo with_cp_bom.res with_cp_bom.rc"
+          cmd //c "cl /nologo /MT tiny.c with_cp_bom.res /Fe:tiny_with_cp_bom.exe"
+          cmd //c "tiny_with_cp_bom.exe"
+          echo "run with_cp_bom=$?"
+
           cmd //c "rc /nologo /fo without_cp.res without_cp.rc"
           echo "rc without_cp=$?"
           cmd //c "cl /nologo /MT tiny.c without_cp.res /Fe:tiny_without_cp.exe"
